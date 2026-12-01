@@ -47,6 +47,9 @@ var (
 	styleTreeSel = lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Background(lipgloss.Color("236"))
 	styleStatus  = lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
 	styleCode    = lipgloss.NewStyle().Foreground(lipgloss.Color("250"))
+	styleDiffHdr = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+	styleDiffAdd = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
+	styleDiffDel = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
 )
 
 // highlightCode syntax-highlights a code block, returning one string per line.
@@ -96,6 +99,7 @@ type tuiIO struct {
 	inCode    bool
 	codeLang  string
 	codeLines []string
+	inDiff    bool
 }
 
 func (t *tuiIO) Printf(format string, args ...any) { t.write(fmt.Sprintf(format, args...)) }
@@ -152,7 +156,38 @@ func (t *tuiIO) flushLine(line string) {
 		t.codeLines = append(t.codeLines, line)
 		return
 	}
+	if colored, ok := t.diffLine(line); ok {
+		t.p.Send(logMsg{line: colored})
+		return
+	}
 	t.p.Send(logMsg{line: line})
+}
+
+// diffLine colors one line of the diff edit_file prints to the log. The
+// diff starts at a "--- file" line and runs until a line that is neither
+// a header, a change nor a context line, so a "- " bullet in an answer
+// stays plain.
+func (t *tuiIO) diffLine(line string) (string, bool) {
+	if !t.inDiff {
+		if !strings.HasPrefix(line, "--- ") {
+			return "", false
+		}
+		t.inDiff = true
+	}
+	style := styleDiffHdr
+	switch {
+	case strings.HasPrefix(line, "--- "), strings.HasPrefix(line, "+++ "), strings.HasPrefix(line, "@@ "):
+	case strings.HasPrefix(line, "+"):
+		style = styleDiffAdd
+	case strings.HasPrefix(line, "-"):
+		style = styleDiffDel
+	case strings.HasPrefix(line, " "), strings.HasPrefix(line, "\\"), strings.HasPrefix(line, "... ("):
+		style = styleCode
+	default:
+		t.inDiff = false
+		return "", false
+	}
+	return style.Render(line), true
 }
 
 // ---------- messages ----------

@@ -68,7 +68,12 @@ func writeText(filepathAbs, content string, enc textEncoding) error {
 	return os.WriteFile(filepathAbs, data, 0o644)
 }
 
-// writeEdit saves edited content and formats the tool result.
+// diffMaxLines caps the diff printed to the log after an edit.
+const diffMaxLines = 30
+
+// writeEdit saves edited content and formats the tool result. The diff goes
+// to the log as a side note, so the user sees what changed in the file
+// while the model's copy of the result stays short.
 func writeEdit(filepathAbs, shownPath, oldContent, newContent string, enc textEncoding, detail string) string {
 	if err := writeText(filepathAbs, newContent, enc); err != nil {
 		return fmt.Sprintf("Error editing file: %v", err)
@@ -79,7 +84,34 @@ func writeEdit(filepathAbs, shownPath, oldContent, newContent string, enc textEn
 		sign = ""
 	}
 	msg := fmt.Sprintf("Successfully edited %s (%s%d bytes, %s)", shownPath, sign, diff, detail)
+	if d := editDiff(shownPath, oldContent, newContent); d != "" {
+		note("%s", d)
+	}
 	return msg + SyntaxCheck(filepathAbs)
+}
+
+// editDiff returns the changed lines of an edit as a unified diff with one
+// line of context, cut to diffMaxLines.
+func editDiff(path, oldContent, newContent string) string {
+	normalize := func(s string) string {
+		return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+	}
+	diff, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
+		A:        difflib.SplitLines(normalize(oldContent)),
+		B:        difflib.SplitLines(normalize(newContent)),
+		FromFile: path,
+		ToFile:   path,
+		Context:  1,
+	})
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimRight(diff, "\n"), "\n")
+	if len(lines) > diffMaxLines {
+		rest := len(lines) - diffMaxLines
+		lines = append(lines[:diffMaxLines:diffMaxLines], fmt.Sprintf("... (%d more diff lines)", rest))
+	}
+	return strings.Join(lines, "\n")
 }
 
 // matchNewlines re-encodes text with the file's newline style.
@@ -413,7 +445,7 @@ func EditFile(workspace, path string, oldString, newString string, rawStart, raw
 
 	if startLine > 0 {
 		if oldString != "" {
-			note(i18n.T("edit.both_given", path))
+			note("%s", i18n.T("edit.both_given", path))
 		}
 		if endLine == 0 {
 			endLine = startLine
