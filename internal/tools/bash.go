@@ -144,7 +144,13 @@ func formatOutput(command, stdout, stderr string, exitCode int) string {
 		return b.String()
 	}
 	output := fmt.Sprintf("Exit code: %d\n%s", exitCode, b.String())
-	if strings.Contains(stderr, "Traceback") {
+	switch {
+	case strings.Contains(stderr, "EOF when reading a line"):
+		// input() over a closed stdin is not a bug in the script; sending
+		// the model to hunt for one costs rounds (seen in a live run).
+		output += "\n\nHINT: The script called input(), but commands run without a terminal and input() gets EOF at once. " +
+			"This is not a bug in the code: remove input() and pass the value as a command-line argument (sys.argv), then re-run."
+	case strings.Contains(stderr, "Traceback"):
 		output += "\n\nHINT: The script crashed. Read the error, fix the bug in the .py file, then re-run."
 	}
 	return output
