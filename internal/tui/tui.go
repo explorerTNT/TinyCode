@@ -442,9 +442,11 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	case "ctrl+c":
 		return tea.Quit
 	case "esc":
+		// The agent reports the stop itself ("interrupted by user"), in
+		// every loop that can be running; the status says it at once.
 		if m.agent != nil {
 			m.agent.Abort()
-			m.appendLog(i18n.T("tui.esc_stopped"))
+			m.status = i18n.T("tui.stopping_status")
 		}
 		return nil
 	case "f2":

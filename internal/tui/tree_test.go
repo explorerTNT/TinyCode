@@ -149,6 +149,9 @@ func TestEscInTreeGoesBackQuietly(t *testing.T) {
 	if len(m.log) != before {
 		t.Errorf("Esc in the tree wrote to the log: %q", logText(m))
 	}
+	if m.agent.Aborted() {
+		t.Error("Esc in the tree must not stop the agent")
+	}
 	if !m.inputActive {
 		t.Error("Esc in the tree must not close the waiting prompt")
 	}
@@ -158,14 +161,18 @@ func TestEscInTreeGoesBackQuietly(t *testing.T) {
 	m.inputActive, m.answerPending = false, false
 	m.treeFocus = true
 	m.Update(keyEsc)
-	if m.treeFocus || len(m.log) != before {
-		t.Errorf("busy agent: treeFocus = %v, log = %q", m.treeFocus, logText(m))
+	if m.treeFocus || m.agent.Aborted() || len(m.log) != before {
+		t.Errorf("busy agent: treeFocus = %v, aborted = %v, log = %q", m.treeFocus, m.agent.Aborted(), logText(m))
 	}
 
-	// Outside the tree Esc still stops the agent.
+	// Outside the tree Esc still stops the agent; the agent itself reports
+	// it, so the TUI only marks the status.
 	m.Update(keyEsc)
-	if !strings.Contains(logText(m), i18n.T("tui.esc_stopped")) {
-		t.Error("Esc outside the tree must still report the stop")
+	if !m.agent.Aborted() || m.status != i18n.T("tui.stopping_status") {
+		t.Errorf("Esc outside the tree: aborted = %v, status = %q", m.agent.Aborted(), m.status)
+	}
+	if len(m.log) != before {
+		t.Errorf("the stop must be reported once, by the agent: %q", logText(m))
 	}
 }
 

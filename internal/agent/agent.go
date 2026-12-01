@@ -220,6 +220,10 @@ func (a *Agent) stallSeconds() int {
 	return 0
 }
 
+// Aborted reports whether the user asked to stop until the running loop
+// gives up and resets the flag.
+func (a *Agent) Aborted() bool { return a.aborted.Load() }
+
 // Abort interrupts the running generation/tool loop.
 func (a *Agent) Abort() {
 	a.aborted.Store(true)
