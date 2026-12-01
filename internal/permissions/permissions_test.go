@@ -78,6 +78,24 @@ func TestInputErrorRejects(t *testing.T) {
 	}
 }
 
+// A Russian answer means the same: "да" approves, "всегда" switches to auto,
+// "нет" rejects.
+func TestRussianAnswers(t *testing.T) {
+	answer := "да"
+	s := New(ModeAsk, t.TempDir(), func(string) (string, error) { return answer, nil })
+	if !s.CheckWeb("https://example.com") {
+		t.Fatal(`"да" must approve`)
+	}
+	answer = " Нет "
+	if s.CheckWeb("https://example.com") {
+		t.Fatal(`"нет" must reject`)
+	}
+	answer = "всегда"
+	if !s.CheckBash("make") || s.Mode() != ModeAuto {
+		t.Fatalf(`"всегда" must approve and switch to auto, mode = %s`, s.Mode())
+	}
+}
+
 func TestDenyBlocksEverything(t *testing.T) {
 	s := New(ModeDeny, t.TempDir(), refuseAsker(t))
 	if s.CheckBash("git status") || s.CheckWeb("query") || s.CheckWrite("x.txt") {

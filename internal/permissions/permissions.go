@@ -111,18 +111,20 @@ func (s *Service) CheckWeb(target string) bool {
 	return s.askUser(i18n.T("perm.web", target))
 }
 
-// askUser prompts the user and interprets the reply. "a" switches the service
-// into auto mode; "y"/"yes" approves; anything else (including an input error)
-// rejects.
+// askUser prompts the user and interprets the reply. "a" (or "always", or
+// the Russian "всегда") switches the service into auto mode; "y"/"yes" (or
+// "да") approves; anything else (including an input error) rejects.
 func (s *Service) askUser(prompt string) bool {
 	resp, err := s.input(prompt)
 	if err != nil {
 		return false
 	}
-	resp = strings.ToLower(strings.TrimSpace(resp))
-	if resp == "a" {
+	switch strings.ToLower(strings.TrimSpace(resp)) {
+	case "a", "always", "всегда", "в":
 		s.mode = ModeAuto
 		return true
+	case "y", "yes", "д", "да":
+		return true
 	}
-	return resp == "y" || resp == "yes"
+	return false
 }
