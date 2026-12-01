@@ -141,6 +141,21 @@ func TestStatusResetsWhenAgentWaits(t *testing.T) {
 	}
 }
 
+// A permission question comes in the middle of a turn: the agent is not
+// ready for a new request then, it waits for an answer.
+func TestStatusWhilePermissionPrompt(t *testing.T) {
+	m := layoutModel(t, 100, 40, 0)
+	m.Update(statusMsg{text: "[#3 preparing a tool call]"})
+	m.Update(enableInputMsg{prompt: "Run this command?\n  $ make\nApprove? (y/n/a always) "})
+	if m.status == m.idleStatus || !strings.Contains(m.status, "waiting for your answer") {
+		t.Errorf("status = %q, want the waiting status", m.status)
+	}
+	m.Update(enableInputMsg{prompt: ">>> "})
+	if m.status != m.idleStatus {
+		t.Errorf("status after the turn = %q, want the idle status %q", m.status, m.idleStatus)
+	}
+}
+
 // TestPromptSitsOnInputLine: the short prompt and the typed text share one
 // row, so the cursor is right after the prompt instead of a row below.
 func TestPromptSitsOnInputLine(t *testing.T) {

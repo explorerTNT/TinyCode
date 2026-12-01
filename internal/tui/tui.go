@@ -321,8 +321,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.input.Focus()
 		m.ac.hide()
 		m.updateHint()
-		// The agent is waiting, not working: whatever it was doing is over.
-		m.status = m.idleStatus
+		// The main prompt means the agent is waiting for a request, not
+		// working: whatever it was doing is over. Any other prompt is a
+		// question in the middle of a turn, such as a permission request.
+		if msg.prompt == i18n.T("agent.input_prompt") {
+			m.status = m.idleStatus
+		} else {
+			m.status = i18n.T("tui.waiting_status", filepath.Base(m.cfg.TN.Workspace), m.cfg.TN.PermissionMode)
+		}
 		return m, nil
 
 	case agentDoneMsg:
