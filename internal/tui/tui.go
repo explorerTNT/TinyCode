@@ -17,6 +17,7 @@ import (
 	"github.com/alecthomas/chroma/v2/styles"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/explorerTNT/TinyCode/internal/agent"
 	"github.com/explorerTNT/TinyCode/internal/config"
@@ -34,16 +35,17 @@ const (
 
 // ---------- styling ----------
 
+// Cyan marks what is active (title, prompt, the box that takes input), gray
+// frames everything else.
 var (
-	styleTitle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("205"))
+	styleTitle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
 	stylePrompt  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
-	styleHint    = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
-	styleLogBrd  = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("6"))
-	styleSideBrd = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("6"))
-	styleInpBrd  = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("3"))
-	styleTree    = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
-	styleTreeSel = lipgloss.NewStyle().Foreground(lipgloss.Color("0")).Background(lipgloss.Color("6"))
-	styleStatus  = lipgloss.NewStyle().Foreground(lipgloss.Color("7"))
+	styleHint    = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+	styleFrame   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("240"))
+	styleFrameOn = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("6"))
+	styleTree    = lipgloss.NewStyle().Foreground(lipgloss.Color("248"))
+	styleTreeSel = lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Background(lipgloss.Color("236"))
+	styleStatus  = lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
 	styleCode    = lipgloss.NewStyle().Foreground(lipgloss.Color("250"))
 )
 
@@ -168,8 +170,16 @@ type model struct {
 	cfg     *config.Config
 
 	log       []string
-	logScroll int
-	status    string
+	logScroll int  // first visible display row of the log
+	logFollow bool // the view moves with new rows until the user scrolls up
+
+	rowsCache []string // display rows of the log, valid for rowsWidth and rowsLen
+	rowsWidth int
+	rowsLen   int
+	rowsBelow int // display rows under the visible ones, shown as a note
+
+	status     string
+	idleStatus string
 
 	tree       *treeNode
 	treeSel    *treeNode
@@ -200,11 +210,13 @@ type model struct {
 
 func newModel(cfg *config.Config) *model {
 	m := &model{
-		cfg:      cfg,
-		input:    newInput(),
-		answerCh: make(chan string, 1),
-		status:   i18n.T("tui.model_status", cfg.LM.Name, cfg.TN.Workspace, cfg.TN.PermissionMode),
+		cfg:        cfg,
+		input:      newInput(),
+		answerCh:   make(chan string, 1),
+		idleStatus: i18n.T("tui.idle_status", filepath.Base(cfg.TN.Workspace), cfg.TN.PermissionMode),
+		logFollow:  true,
 	}
+	m.status = m.idleStatus
 	m.tree = buildTreeNodes(cfg.TN.Workspace)
 	m.fileIndex = buildFileIndex(m.tree, cfg.TN.Workspace)
 	m.treeSel = m.tree
@@ -218,6 +230,7 @@ func (m *model) Init() tea.Cmd { return nil }
 // after the agent is constructed.
 func Run(cfg *config.Config, onAgentReady func(*agent.Agent)) error {
 	m := newModel(cfg)
+	m.appendLog(i18n.T("tui.intro"))
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	m.program = p
 	io := &tuiIO{p: p, answerCh: m.answerCh}
@@ -226,6 +239,9 @@ func Run(cfg *config.Config, onAgentReady func(*agent.Agent)) error {
 	if err != nil {
 		return err
 	}
+	// The header and the status box already show the model, the folder and
+	// the permissions, so the console banner would only repeat them.
+	ag.ShowBanner = false
 	m.agent = ag
 	if onAgentReady != nil {
 		onAgentReady(ag)
@@ -265,10 +281,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.inputActive = true
 		m.answerPending = true
 		m.sideMode = false
+		m.treeFocus = false
 		m.input.Reset()
 		m.input.Focus()
 		m.ac.hide()
 		m.updateHint()
+		// The agent is waiting, not working: whatever it was doing is over.
+		m.status = m.idleStatus
 		return m, nil
 
 	case agentDoneMsg:
@@ -296,6 +315,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
+	if m.treeFocus {
+		return m.handleTreeKey(msg)
+	}
+
 	if m.inputActive {
 		if m.ac.active() {
 			switch msg.String() {
@@ -327,12 +350,33 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			m.ac.hide()
 			m.answerCh <- ""
 			return nil
-		default:
-			m.input.Update(msg)
-			m.ac.update(m.input.Value(), m.input.Cursor())
-			m.updateHint()
+		case "pgup":
+			m.scrollLog(-m.logHeight())
+			return nil
+		case "pgdown":
+			m.scrollLog(m.logHeight())
+			return nil
+		case "tab":
+			// Tab accepts a gray completion when one is shown; otherwise
+			// it hands the keyboard to the file tree, as the footer says.
+			if m.input.Completion() == "" {
+				m.treeFocus = true
+				return nil
+			}
+			m.typeKey(msg)
 			return nil
 		}
+		// The input is one line, so up and down have nothing to edit: they scroll the log.
+		switch msg.String() {
+		case "up":
+			m.scrollLog(-1)
+			return nil
+		case "down":
+			m.scrollLog(1)
+			return nil
+		}
+		m.typeKey(msg)
+		return nil
 	}
 
 	if m.sideMode {
@@ -343,6 +387,9 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			return tea.Quit
 		case "esc":
 			m.exitSideMode()
+			return nil
+		case "tab":
+			m.treeFocus = true
 			return nil
 		default:
 			m.input.Update(msg)
@@ -363,61 +410,22 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		m.rebuildTree()
 		return nil
 	case "tab":
-		m.treeFocus = !m.treeFocus
-		return nil
-	}
-
-	if m.treeFocus {
-		switch msg.String() {
-		case "up", "k":
-			m.moveTreeSel(-1)
-		case "down", "j":
-			m.moveTreeSel(1)
-		case "enter", " ":
-			m.toggleTreeSel()
-		case "right", "l":
-			m.treeRight()
-		case "left", "h":
-			m.treeLeft()
-		case "pgup":
-			m.moveTreeSel(-m.treeHeight())
-		case "pgdown":
-			m.moveTreeSel(m.treeHeight())
-		case "home":
-			m.treeSel = m.tree
-			m.treeScroll = 0
-		case "end":
-			lines := m.treeLines()
-			if len(lines) > 0 {
-				m.treeSel = lines[len(lines)-1].node
-			}
-		}
+		m.treeFocus = true
 		return nil
 	}
 
 	switch msg.String() {
 	case "up", "k":
-		if m.logScroll > 0 {
-			m.logScroll--
-		}
+		m.scrollLog(-1)
 		return nil
 	case "down", "j":
-		m.logScroll++
+		m.scrollLog(1)
 		return nil
 	case "pgup":
-		m.logScroll -= m.logHeight()
-		if m.logScroll < 0 {
-			m.logScroll = 0
-		}
+		m.scrollLog(-m.logHeight())
 		return nil
 	case "pgdown":
-		m.logScroll += m.logHeight()
-		if max := len(m.log) - m.logHeight(); m.logScroll > max {
-			m.logScroll = max
-		}
-		if m.logScroll < 0 {
-			m.logScroll = 0
-		}
+		m.scrollLog(m.logHeight())
 		return nil
 	}
 
@@ -426,6 +434,61 @@ func (m *model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		m.input.Reset()
 		m.input.Focus()
 		m.input.Update(msg)
+	}
+	return nil
+}
+
+// typeKey passes a key to the input and refreshes what depends on its
+// value: the mention/command menu and the gray completion.
+func (m *model) typeKey(msg tea.KeyMsg) {
+	m.input.Update(msg)
+	m.ac.update(m.input.Value(), m.input.Cursor())
+	m.updateHint()
+}
+
+// handleTreeKey handles keys while the file tree has the keyboard. Enter on
+// a file inserts its mention and returns to the input; Esc and Tab go back
+// without touching the agent, whatever it is doing.
+func (m *model) handleTreeKey(msg tea.KeyMsg) tea.Cmd {
+	switch msg.String() {
+	case "esc", "tab":
+		m.treeFocus = false
+		return nil
+	case "ctrl+c":
+		if m.answerPending {
+			m.answerCh <- inputSentinel
+		}
+		return tea.Quit
+	case "enter":
+		if m.treeSel != nil && !m.treeSel.isDir {
+			m.treeFocus = false
+			return m.insertMention(m.treeSel)
+		}
+		m.toggleTreeSel()
+	case "f2":
+		m.rebuildTree()
+	case "up", "k":
+		m.moveTreeSel(-1)
+	case "down", "j":
+		m.moveTreeSel(1)
+	case " ":
+		m.toggleTreeSel()
+	case "right", "l":
+		m.treeRight()
+	case "left", "h":
+		m.treeLeft()
+	case "pgup":
+		m.moveTreeSel(-m.treeHeight())
+	case "pgdown":
+		m.moveTreeSel(m.treeHeight())
+	case "home":
+		m.treeSel = m.tree
+		m.treeScroll = 0
+	case "end":
+		lines := m.treeLines()
+		if len(lines) > 0 {
+			m.treeSel = lines[len(lines)-1].node
+		}
 	}
 	return nil
 }
@@ -609,23 +672,69 @@ func (m *model) appendLog(line string) {
 	if line == "" {
 		return
 	}
-	m.log = append(m.log, line)
+	// Tabs would not line up with the wrap width.
+	m.log = append(m.log, strings.ReplaceAll(line, "\t", "    "))
 	if len(m.log) > maxLogLines {
+		dropped := m.log[:len(m.log)-maxLogLines]
 		m.log = m.log[len(m.log)-maxLogLines:]
+		// A view the user is holding must not jump over the rows that left.
+		if !m.logFollow && m.rowsCache != nil {
+			n := 0
+			for _, l := range dropped {
+				n += len(m.wrappedRows(l))
+			}
+			m.logScroll = max(m.logScroll-n, 0)
+		}
+	}
+}
+
+// wrappedRows splits one log line into rows that fit the panel. The ANSI
+// state is carried over, so highlighted code keeps its colors after a break.
+func (m *model) wrappedRows(line string) []string {
+	return strings.Split(ansi.Wrap(line, max(m.rowsWidth-4, 1), ""), "\n")
+}
+
+// logRows returns every display row of the log, two cells in from the border.
+// Rows are counted, not lines: a wrapped line takes several rows, so the
+// scroll offset and the tail of the log land exactly on the terminal.
+func (m *model) logRows(width int) []string {
+	if m.rowsCache != nil && m.rowsWidth == width && m.rowsLen == len(m.log) {
+		return m.rowsCache
+	}
+	m.rowsWidth = width
+	var rows []string
+	for _, line := range m.log {
+		for _, part := range m.wrappedRows(line) {
+			rows = append(rows, "  "+part)
+		}
+	}
+	m.rowsCache, m.rowsLen = rows, len(m.log)
+	return rows
+}
+
+// scrollLog moves the view by n display rows, negative upwards. Scrolling up
+// stops following the newest rows; the offset is clamped on the next render.
+func (m *model) scrollLog(n int) {
+	if n < 0 {
+		m.logFollow = false
+	}
+	m.logScroll += n
+	if m.logScroll < 0 {
+		m.logScroll = 0
 	}
 }
 
 func (m *model) inputBlockHeight() int {
 	lines := 1 // input line
 	if m.inputActive {
-		if n := len(m.ac.options); n > 0 {
-			lines += n // autocomplete menu items (no border)
+		if n := len(m.ac.rows()); n > 0 {
+			lines += n // autocomplete menu rows (no border)
 		}
-		if m.prompt != "" {
+		if m.prompt != "" && !m.promptInline() {
 			lines += strings.Count(m.prompt, "\n") + 1
 		}
 	} else {
-		lines++ // busy hint line (side-question prompt)
+		lines++ // hint line (busy or side-question prompt)
 	}
 	if m.input.Error() != "" {
 		lines++
@@ -707,14 +816,14 @@ func (m *model) View() string {
 		header += styleHint.Render(i18n.T("tui.model_info", m.agent.ModelName(), m.agent.PermissionMode()))
 	}
 
-	// lipgloss Height/Width apply to content only — the border adds 2 rows and
-	// 2 cols on top — so size the content total-2 and cap the final block at
+	// lipgloss Height/Width apply to content only, the border adds 2 rows and
+	// 2 cols on top, so size the content total-2 and cap the final block at
 	// the total (issue #4: boxes grew past the terminal and slid the layout).
-	log := styleLogBrd.
+	log := styleFrame.
 		Width(leftW - 2).
 		Height(bodyH - 2).
 		MaxHeight(bodyH).
-		Render(m.scrolledLog(bodyH - 2))
+		Render(m.scrolledLog(bodyH-2, leftW-2))
 
 	statusH := 6
 	treeH := bodyH - statusH
@@ -730,7 +839,7 @@ func (m *model) View() string {
 	if !renderTree {
 		statusTotal = bodyH
 	}
-	status := styleSideBrd.
+	status := styleFrame.
 		Width(rightW - 2).
 		Height(statusTotal - 2).
 		MaxHeight(statusTotal).
@@ -743,10 +852,12 @@ func (m *model) View() string {
 			innerCap = 1
 		}
 		title := i18n.T("tui.files")
+		treeFrame := styleFrame
 		if m.treeFocus {
 			title = i18n.T("tui.files_active")
+			treeFrame = styleFrameOn
 		}
-		tree := styleSideBrd.
+		tree := treeFrame.
 			Width(rightW - 2).
 			Height(treeH - 2).
 			MaxHeight(treeH).
@@ -759,96 +870,102 @@ func (m *model) View() string {
 	inputBlock := m.inputView()
 
 	footer := styleHint.Render(i18n.T("tui.footer"))
+	if m.treeFocus {
+		footer = styleHint.Render(i18n.T("tui.footer_tree"))
+	}
 
 	return lipgloss.JoinVertical(lipgloss.Left, header, body, inputBlock, footer)
 }
 
-// inputView renders the dedicated input block (prompt, input line with inline
-// gray completion, and an optional inline error). The input box is always
-// rendered so a side question can be typed while the agent is busy.
+// inputView renders the dedicated input block: a short prompt sits in front
+// of the input line, a question takes its own row, and an inline error may
+// follow. The input box is always rendered so a side question can be typed
+// while the agent is busy.
 func (m *model) inputView() string {
 	var lines []string
 	if m.inputActive {
 		if ac := m.ac.View(m.width - 2); ac != "" {
 			lines = append(lines, ac)
 		}
-		if m.prompt != "" {
-			lines = append(lines, stylePrompt.Render(strings.TrimRight(m.prompt, "\n")))
+		line := m.input.View()
+		prompt := strings.TrimRight(m.prompt, "\n")
+		switch {
+		case m.promptInline():
+			line = stylePrompt.Render(prompt) + line
+		case prompt != "":
+			lines = append(lines, stylePrompt.Render(prompt))
 		}
-		lines = append(lines, m.input.View())
-	} else if m.sideMode {
-		lines = append(lines, styleHint.Render(i18n.T("tui.btw_input")))
-		lines = append(lines, m.input.View())
+		lines = append(lines, line)
 	} else {
-		lines = append(lines, m.input.View())
-		lines = append(lines, styleHint.Render(i18n.T("tui.agent_busy")))
+		hint := i18n.T("tui.agent_busy")
+		if m.sideMode {
+			hint = i18n.T("tui.btw_input")
+		}
+		lines = append(lines, styleHint.Render(truncate(hint, m.width-2)), m.input.View())
 	}
 	if e := m.input.Error(); e != "" {
 		lines = append(lines, styleErr.Render("  ✗ "+e))
 	}
-	return styleInpBrd.Width(m.width - 2).Render(strings.Join(lines, "\n"))
+	frame := styleFrame
+	if m.inputActive || m.sideMode {
+		frame = styleFrameOn
+	}
+	return frame.Width(m.width - 2).Render(strings.Join(lines, "\n"))
 }
 
-// statusContent renders the status box content, truncating each line to
-// width so a long workspace path cannot wrap and grow the box.
+// promptInline reports whether the prompt is short enough to sit in front of
+// the input line.
+func (m *model) promptInline() bool {
+	p := strings.TrimRight(m.prompt, "\n")
+	return p != "" && !strings.Contains(p, "\n") && ansi.StringWidth(p) <= 6
+}
+
+// statusContent renders the status box: what the agent is doing, a note about
+// rows the user has not scrolled to, each line cut to the box width.
 func (m *model) statusContent(width int) string {
-	lines := []string{truncatePlain(i18n.T("tui.status_label"), width)}
+	lines := []string{truncate(i18n.T("tui.status_label"), width)}
+	if m.rowsBelow > 0 {
+		lines = append(lines, styleHint.Render(truncate(i18n.T("tui.new_lines", m.rowsBelow), width)))
+	}
 	for _, ln := range strings.Split(m.status, "\n") {
-		lines = append(lines, styleStatus.Render(truncatePlain(ln, width)))
+		lines = append(lines, styleStatus.Render(truncate(ln, width)))
 	}
 	return strings.Join(lines, "\n")
 }
 
-// truncatePlain shortens s to at most w terminal cells, appending an
-// ellipsis when cut. s must be plain text (no ANSI sequences).
-func truncatePlain(s string, w int) string {
+// truncate cuts s to at most w terminal cells and marks the cut with an
+// ellipsis. ANSI sequences in s survive.
+func truncate(s string, w int) string {
 	if w <= 0 {
 		return ""
 	}
-	if lipgloss.Width(s) <= w {
-		return s
-	}
-	if w == 1 {
-		return "…"
-	}
-	var b strings.Builder
-	n := 0
-	for _, r := range s {
-		rw := lipgloss.Width(string(r))
-		if n+rw > w-1 {
-			break
-		}
-		b.WriteRune(r)
-		n += rw
-	}
-	return b.String() + "…"
+	return ansi.Truncate(s, w, "…")
 }
 
-// scrolledLog returns up to height visible log lines, clamping the scroll offset.
-func (m *model) scrolledLog(height int) string {
-	total := len(m.log)
+// scrolledLog returns exactly height display rows of the log. While logFollow
+// is set the view moves with the newest rows; it is dropped by scrolling up
+// and picked up again when the view is back at the tail.
+func (m *model) scrolledLog(height, width int) string {
 	if height < 1 {
 		height = 1
 	}
-	bottom := total - height
-	if bottom < 0 {
-		bottom = 0
-	}
-	if m.logScroll > bottom {
+	rows := m.logRows(width)
+	bottom := max(len(rows)-height, 0)
+	if m.logFollow {
 		m.logScroll = bottom
 	}
-	if m.logScroll < 0 {
-		m.logScroll = 0
-	}
-	end := m.logScroll + height
-	if end > total {
-		end = total
-	}
-	content := strings.Join(m.log[m.logScroll:end], "\n")
-	if content == "" {
+	m.logScroll = min(max(m.logScroll, 0), bottom)
+	m.logFollow = m.logScroll == bottom
+	end := min(m.logScroll+height, len(rows))
+	m.rowsBelow = len(rows) - end
+	if len(rows) == 0 {
 		return styleHint.Render(i18n.T("tui.empty"))
 	}
-	return content
+	view := append([]string(nil), rows[m.logScroll:end]...)
+	for len(view) < height {
+		view = append(view, "")
+	}
+	return strings.Join(view, "\n")
 }
 
 func (m *model) treeContent(width, height int) string {
@@ -858,7 +975,7 @@ func (m *model) treeContent(width, height int) string {
 	lines := m.treeLines()
 	total := len(lines)
 	if total == 0 {
-		return styleTree.Render(truncatePlain(i18n.T("tui.empty"), width))
+		return styleTree.Render(truncate(i18n.T("tui.empty"), width))
 	}
 	if m.treeSel == nil {
 		m.treeSel = lines[0].node
@@ -890,7 +1007,7 @@ func (m *model) treeContent(width, height int) string {
 
 	var b strings.Builder
 	for i := m.treeScroll; i < end; i++ {
-		text := truncatePlain(renderTreeLine(lines[i]), width)
+		text := truncate(renderTreeLine(lines[i]), width)
 		if i == selIdx {
 			text = styleTreeSel.Width(width).Render(text)
 		} else {
@@ -1080,8 +1197,10 @@ func (m *model) selectParentIfDescendant(folder *treeNode) {
 	}
 }
 
-// handleMouse handles a click inside the file tree panel: it selects the
-// clicked line and toggles the expand/collapse state of a folder.
+// handleMouse handles wheel scrolling and clicks inside the file tree panel:
+// a click selects the line, gives the tree the keyboard and toggles the
+// expand/collapse state of a folder; a double click on a file inserts its
+// mention.
 func (m *model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 	if msg.Action != tea.MouseActionPress {
 		return nil
@@ -1092,7 +1211,16 @@ func (m *model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 
 	if msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown {
 		leftW, rightW := m.sideWidths()
-		if msg.X < leftW || msg.X >= leftW+rightW {
+		if msg.X >= leftW+rightW {
+			return nil
+		}
+		if msg.X < leftW {
+			// over the log
+			if msg.Button == tea.MouseButtonWheelUp {
+				m.scrollLog(-wheelScrollStep)
+			} else {
+				m.scrollLog(wheelScrollStep)
+			}
 			return nil
 		}
 		topY, innerHeight, ok := m.treePanelGeometry()
@@ -1111,6 +1239,12 @@ func (m *model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 	}
 
 	if msg.Button != tea.MouseButtonLeft {
+		return nil
+	}
+	// A click on the input block or footer hands the keyboard back from the
+	// tree: that is where the user is about to type.
+	if msg.Y > m.bodyH() {
+		m.treeFocus = false
 		return nil
 	}
 
@@ -1138,11 +1272,13 @@ func (m *model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 	if !node.isDir && m.lastClickNode == node && time.Since(m.lastClickAt) < 500*time.Millisecond {
 		m.lastClickNode = nil
 		m.lastClickAt = time.Time{}
+		m.treeFocus = false
 		return m.insertMention(node)
 	}
 	m.lastClickNode = node
 	m.lastClickAt = time.Now()
 	m.treeSel = node
+	m.treeFocus = true
 	if node.isDir {
 		if node.expanded {
 			m.selectParentIfDescendant(node)
@@ -1152,8 +1288,9 @@ func (m *model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 	return nil
 }
 
-// insertMention inserts an @path mention for a file into the input, activating
-// the input first when it is not yet active.
+// insertMention inserts an @path mention for a file into the input, opening
+// the input first when nothing is being typed yet: the waiting prompt when
+// the agent is idle, the side-question input when it is busy.
 func (m *model) insertMention(n *treeNode) tea.Cmd {
 	if n.isDir {
 		return nil
@@ -1163,9 +1300,8 @@ func (m *model) insertMention(n *treeNode) tea.Cmd {
 		return nil
 	}
 	mention := "@" + filepath.ToSlash(rel) + " "
-	if !m.inputActive {
+	if !m.inputActive && !m.sideMode {
 		m.input.Reset()
-		m.input.Focus()
 		if m.answerPending {
 			// The agent is waiting for this very input.
 			m.inputActive = true
@@ -1177,9 +1313,14 @@ func (m *model) insertMention(n *treeNode) tea.Cmd {
 			m.sideMode = true
 		}
 	}
-	m.input.SetValue(m.input.Value() + mention)
+	value := m.input.Value()
+	if value != "" && !strings.HasSuffix(value, " ") {
+		value += " "
+	}
+	m.input.SetValue(value + mention)
 	m.input.Focus()
 	m.ac.hide()
+	m.updateHint()
 	return nil
 }
 

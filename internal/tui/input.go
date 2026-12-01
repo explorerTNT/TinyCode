@@ -46,6 +46,7 @@ func (i *input) Blur()  { i.focused = false }
 func (i *input) SetWidth(w int) { i.width = w }
 
 func (i *input) SetCompletion(c string) { i.completion = c }
+func (i *input) Completion() string     { return i.completion }
 func (i *input) SetError(e string)      { i.errorText = e }
 func (i *input) Error() string          { return i.errorText }
 

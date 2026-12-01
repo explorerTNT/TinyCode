@@ -14,6 +14,12 @@ const (
 	triggerNone  Trigger = ""
 	triggerSlash Trigger = "/"
 	triggerAt    Trigger = "@"
+
+	// maxMenuRows is the height of the menu in rows; the rest of the
+	// options stay reachable with up and down.
+	maxMenuRows = 6
+
+	hiddenCommand = "/sessions"
 )
 
 // ACOption is a single autocomplete candidate.
@@ -196,12 +202,17 @@ func stripLineRange(v string) string {
 
 // acCandidates builds the candidate list for a trigger from the current
 // model state: slash commands for "/", and the file-tree index for "@".
+// /sessions is left out: it is the same as /session list and only crowded
+// the menu.
 func (m *model) acCandidates(t Trigger) []ACOption {
 	switch t {
 	case triggerSlash:
 		out := make([]ACOption, 0, len(agent.SlashCommands))
 		for _, c := range agent.SlashCommands {
-			out = append(out, ACOption{Display: c, Value: c})
+			if c == hiddenCommand {
+				continue
+			}
+			out = append(out, ACOption{Display: c, Value: c, Description: agent.SlashCommandDesc(c)})
 		}
 		return out
 	case triggerAt:
@@ -222,18 +233,36 @@ func (m *model) acCandidates(t Trigger) []ACOption {
 	return nil
 }
 
+// window returns the rows of the menu and the row of the selected option
+// among them: at most maxMenuRows options in their ranked order, as a
+// window that keeps the selected one in view.
+func (a *autocomplete) window() (rows []ACOption, selectedRow int) {
+	if len(a.options) <= maxMenuRows {
+		return a.options, a.selected
+	}
+	start := min(max(a.selected-maxMenuRows/2, 0), len(a.options)-maxMenuRows)
+	return a.options[start : start+maxMenuRows], a.selected - start
+}
+
+// rows returns the menu rows, see window.
+func (a *autocomplete) rows() []ACOption {
+	rows, _ := a.window()
+	return rows
+}
+
 // View renders the menu block (empty when no menu is active).
 func (a *autocomplete) View(width int) string {
 	if a.visible == triggerNone || len(a.options) == 0 {
 		return ""
 	}
+	rows, selectedRow := a.window()
 	var b strings.Builder
-	for i, o := range a.options {
+	for i, o := range rows {
 		line := o.Display
 		if o.Description != "" {
 			line += "  " + styleHint.Render(o.Description)
 		}
-		if i == a.selected {
+		if i == selectedRow {
 			line = styleTreeSel.Width(width).Render(line)
 		} else {
 			line = styleTree.Render(line)

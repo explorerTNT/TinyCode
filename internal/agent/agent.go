@@ -93,6 +93,9 @@ type Agent struct {
 	planMode bool
 	lastPlan string
 	sessions *SessionManager
+	// ShowBanner prints the model, workspace and permissions before the
+	// first prompt. The TUI turns it off: its header shows the same.
+	ShowBanner bool
 
 	usageMu         sync.Mutex
 	usagePrompt     int
@@ -128,10 +131,11 @@ func New(cfg *config.Config, io IO) (*Agent, error) {
 	}
 
 	a := &Agent{
-		config:    cfg,
-		client:    llm.NewClient(baseURL, time.Duration(cfg.TN.StallTimeout)*time.Second),
-		io:        io,
-		workspace: workspace,
+		config:     cfg,
+		client:     llm.NewClient(baseURL, time.Duration(cfg.TN.StallTimeout)*time.Second),
+		io:         io,
+		workspace:  workspace,
+		ShowBanner: true,
 	}
 
 	a.permissions = permissions.New(permissions.ParseMode(cfg.TN.PermissionMode), workspace, io.Input)

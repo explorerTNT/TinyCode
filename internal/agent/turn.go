@@ -590,6 +590,17 @@ var SlashCommands = []string{
 	"/help", "/session", "/sessions", "/clear", "/new", "/plan", "/compact", "/btw", "/exit", "/update",
 }
 
+// SlashCommandDesc returns a one-line description of a built-in command for
+// the TUI menu, or "" for anything else.
+func SlashCommandDesc(cmd string) string {
+	for _, c := range SlashCommands {
+		if c == cmd {
+			return i18n.T("cmd." + strings.TrimPrefix(c, "/"))
+		}
+	}
+	return ""
+}
+
 // handleSessionCommand returns true if the input was a session command.
 func (a *Agent) handleSessionCommand(cmd string) bool {
 	parts := strings.SplitN(strings.TrimSpace(cmd), " ", 2)
@@ -760,10 +771,12 @@ func (a *Agent) handleCommand(cmd string) (bool, bool) {
 func (a *Agent) Run() {
 	a.refreshBrief()
 
-	a.io.Println(i18n.T("agent.banner_model", a.config.LM.Name))
-	a.io.Println(i18n.T("agent.banner_workspace", a.workspace))
-	a.io.Println(i18n.T("agent.banner_permissions", a.permissions.Mode().String()))
-	a.io.Println(i18n.T("agent.banner_help"))
+	if a.ShowBanner {
+		a.io.Println(i18n.T("agent.banner_model", a.config.LM.Name))
+		a.io.Println(i18n.T("agent.banner_workspace", a.workspace))
+		a.io.Println(i18n.T("agent.banner_permissions", a.permissions.Mode().String()))
+		a.io.Println(i18n.T("agent.banner_help"))
+	}
 
 	for {
 		line, err := a.io.Input(i18n.T("agent.input_prompt"))
