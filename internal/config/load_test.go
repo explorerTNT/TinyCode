@@ -102,6 +102,23 @@ func TestLoadBooleanEnv(t *testing.T) {
 	}
 }
 
+// no_thinking comes from the file or the environment, for a slow CPU.
+func TestLoadNoThinking(t *testing.T) {
+	path := isolateConfig(t)
+	writeFile(t, path, `{"tiny_code": {"no_thinking": true}}`)
+	if cfg, err := Load(); err != nil || !cfg.TN.NoThinking {
+		t.Fatalf("no_thinking from the file: %v (%v)", cfg.TN.NoThinking, err)
+	}
+	writeFile(t, path, `{}`)
+	if cfg, err := Load(); err != nil || cfg.TN.NoThinking {
+		t.Fatalf("thinking must stay on by default: %v (%v)", cfg.TN.NoThinking, err)
+	}
+	t.Setenv("TINYCODE_NO_THINKING", "1")
+	if cfg, err := Load(); err != nil || !cfg.TN.NoThinking {
+		t.Fatalf("TINYCODE_NO_THINKING=1: %v (%v)", cfg.TN.NoThinking, err)
+	}
+}
+
 func TestLoadReplacesBrokenValues(t *testing.T) {
 	path := isolateConfig(t)
 	writeFile(t, path, `{

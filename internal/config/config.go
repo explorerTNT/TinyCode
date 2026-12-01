@@ -25,11 +25,14 @@ type TNConfig struct {
 	// the system prompt; 0 disables the map.
 	RepoMapChars int `json:"repo_map_chars" env:"TINYCODE_REPO_MAP_CHARS"`
 	// DisableSyntaxCheck turns off the parser run after every edit.
-	DisableSyntaxCheck bool    `json:"disable_syntax_check" env:"TINYCODE_DISABLE_SYNTAX_CHECK"`
-	Temperature        float64 `json:"temperature"        env:"TINYCODE_TEMPERATURE"`
-	ActionTemperature  float64 `json:"action_temperature" env:"TINYCODE_ACTION_TEMPERATURE"`
-	PermissionMode     string  `json:"permission_mode"    env:"TINYCODE_PERMISSION_MODE"`
-	Workspace          string  `json:"workspace"          env:"TINYCODE_WORKSPACE"`
+	DisableSyntaxCheck bool `json:"disable_syntax_check" env:"TINYCODE_DISABLE_SYNTAX_CHECK"`
+	// NoThinking asks the model server to skip the thinking block in every
+	// call. On a slow CPU a thousand thought tokens cost minutes per round.
+	NoThinking        bool    `json:"no_thinking"         env:"TINYCODE_NO_THINKING"`
+	Temperature       float64 `json:"temperature"        env:"TINYCODE_TEMPERATURE"`
+	ActionTemperature float64 `json:"action_temperature" env:"TINYCODE_ACTION_TEMPERATURE"`
+	PermissionMode    string  `json:"permission_mode"    env:"TINYCODE_PERMISSION_MODE"`
+	Workspace         string  `json:"workspace"          env:"TINYCODE_WORKSPACE"`
 }
 
 type Config struct {

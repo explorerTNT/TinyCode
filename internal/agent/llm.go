@@ -91,7 +91,7 @@ func (a *Agent) streamCompletion(ctx context.Context, messages []Message, o call
 		StreamOptions: &openai.StreamOptions{IncludeUsage: true},
 	}
 
-	if o.noThinking {
+	if o.noThinking || a.config.TN.NoThinking {
 		req.ChatTemplateKwargs = map[string]any{"enable_thinking": false}
 	}
 	if o.useTools {

@@ -16,7 +16,8 @@ import (
 // messages of every request and answers each one as the script decides.
 type fakeModel struct {
 	mu       sync.Mutex
-	requests [][]string // "role: content" of every message, per request
+	requests [][]string       // "role: content" of every message, per request
+	kwargs   []map[string]any // chat_template_kwargs of every request
 	answer   func(prompt string) string
 	srv      *httptest.Server
 }
@@ -30,6 +31,7 @@ func newFakeModel(t *testing.T, answer func(prompt string) string) *fakeModel {
 				Role    string `json:"role"`
 				Content string `json:"content"`
 			} `json:"messages"`
+			Kwargs map[string]any `json:"chat_template_kwargs"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		var msgs []string
@@ -38,6 +40,7 @@ func newFakeModel(t *testing.T, answer func(prompt string) string) *fakeModel {
 		}
 		f.mu.Lock()
 		f.requests = append(f.requests, msgs)
+		f.kwargs = append(f.kwargs, body.Kwargs)
 		f.mu.Unlock()
 
 		w.Header().Set("Content-Type", "text/event-stream")

@@ -30,6 +30,7 @@ func main() {
 		doUpdate    = flag.Bool("update", false, "check for updates and install if available")
 		noUpdate    = flag.Bool("no-update", false, "skip update check on startup")
 		doctorCheck = flag.Bool("doctor", false, "check the model server and exit")
+		noThinking  = flag.Bool("no-thinking", false, "ask the model not to think (for a slow CPU)")
 	)
 	flag.Parse()
 
@@ -68,6 +69,9 @@ func main() {
 	}
 	if *permission != "" {
 		cfg.TN.PermissionMode = *permission
+	}
+	if *noThinking {
+		cfg.TN.NoThinking = true
 	}
 
 	if cfg.TN.Workspace == "" {

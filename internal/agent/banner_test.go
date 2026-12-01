@@ -56,3 +56,21 @@ func TestSlashCommandDesc(t *testing.T) {
 		}
 	}
 }
+
+// On a slow CPU a thousand thought tokens cost minutes per round: the
+// no_thinking setting must reach the server in every call, and thinking
+// stays on when it is not set.
+func TestNoThinkingSettingReachesTheServer(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		f := newFakeModel(t, func(string) string { return respondCall("done") })
+		a := fakeAgent(t, f)
+		a.config.TN.NoThinking = on
+		a.RunOnce("hello")
+		if len(f.kwargs) == 0 {
+			t.Fatalf("NoThinking = %v: the fake model got no request", on)
+		}
+		if got := f.kwargs[0]["enable_thinking"]; (got == false) != on {
+			t.Errorf("NoThinking = %v: chat_template_kwargs of the request = %v", on, f.kwargs[0])
+		}
+	}
+}
