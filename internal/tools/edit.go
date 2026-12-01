@@ -142,17 +142,51 @@ func runeSeq(s string) []string {
 	return out
 }
 
-func replaceLines(filepathAbs, content, shownPath string, enc textEncoding, start, end int, newText string) string {
-	newline := "\n"
-	if strings.Contains(content, "\r\n") {
-		newline = "\r\n"
+// lineEnding returns the break a line keeps at its end, "" for the last
+// line of a file without a final break.
+func lineEnding(line string) string {
+	if strings.HasSuffix(line, "\r\n") {
+		return "\r\n"
 	}
-	lines := strings.Split(content, newline)
-	trailing := len(lines) > 0 && lines[len(lines)-1] == ""
-	if trailing {
-		lines = lines[:len(lines)-1]
+	if strings.HasSuffix(line, "\n") {
+		return "\n"
 	}
+	return ""
+}
 
+// splitLineEnds splits text into lines that keep their own break. A file
+// saved with LF and later appended with CRLF is still one text, and its
+// lines must be counted and edited one by one.
+func splitLineEnds(text string) []string {
+	var lines []string
+	for len(text) > 0 {
+		i := strings.IndexByte(text, '\n')
+		if i < 0 {
+			lines = append(lines, text)
+			break
+		}
+		lines = append(lines, text[:i+1])
+		text = text[i+1:]
+	}
+	return lines
+}
+
+// plainBreaks re-encodes text with plain LF breaks.
+func plainBreaks(text string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+}
+
+// dominantBreak returns the line break used more often in content.
+func dominantBreak(content string) string {
+	crlf := strings.Count(content, "\r\n")
+	if crlf > strings.Count(content, "\n")-crlf {
+		return "\r\n"
+	}
+	return "\n"
+}
+
+func replaceLines(filepathAbs, content, shownPath string, enc textEncoding, start, end int, newText string) string {
+	lines := splitLineEnds(content)
 	total := len(lines)
 	if start < 1 || start > total {
 		return fmt.Sprintf("Error: start_line %d is out of range (file has %d lines)", start, total)
@@ -165,26 +199,64 @@ func replaceLines(filepathAbs, content, shownPath string, enc textEncoding, star
 	}
 
 	replaced := lines[start-1 : end]
-	newText = strings.ReplaceAll(strings.ReplaceAll(newText, "\r\n", "\n"), "\r", "\n")
 	var newLines []string
-	if newText != "" {
+	if newText = plainBreaks(newText); newText != "" {
 		newLines = strings.Split(newText, "\n")
 	}
 	if len(newLines) > 1 && newLines[len(newLines)-1] == "" {
 		newLines = newLines[:len(newLines)-1]
 	}
-
-	updated := make([]string, 0, len(lines[:start-1])+len(newLines)+len(lines[end:]))
-	updated = append(updated, lines[:start-1]...)
-	updated = append(updated, newLines...)
-	updated = append(updated, lines[end:]...)
-	out := strings.Join(updated, newline)
-	if trailing {
-		out += newline
+	// The new lines take the break of the first replaced line, except that
+	// a last line without a final break stays without one.
+	eol := lineEnding(replaced[0])
+	if eol == "" {
+		eol = dominantBreak(content)
 	}
+	lastKeepsNone := end == total && lineEnding(replaced[len(replaced)-1]) == ""
 
-	return writeEdit(filepathAbs, shownPath, content, out, enc,
+	updated := make([]string, 0, total-len(replaced)+len(newLines))
+	updated = append(updated, lines[:start-1]...)
+	for i, l := range newLines {
+		if lastKeepsNone && i == len(newLines)-1 {
+			updated = append(updated, l)
+			continue
+		}
+		updated = append(updated, l+eol)
+	}
+	updated = append(updated, lines[end:]...)
+
+	return writeEdit(filepathAbs, shownPath, content, strings.Join(updated, ""), enc,
 		fmt.Sprintf("lines %d-%d replaced: %d -> %d", start, end, len(replaced), len(newLines)))
+}
+
+// replaceKeepingEndings replaces oldString with newString in content. The
+// match ignores the break style; the new text takes the breaks of the text
+// it replaces, and every other byte of the file stays as it was.
+func replaceKeepingEndings(content, oldString, newString string) (string, bool) {
+	norm := plainBreaks(content)
+	key := plainBreaks(oldString)
+	if key == "" || strings.Count(norm, key) != 1 {
+		return "", false
+	}
+	start := strings.Index(norm, key)
+	// Positions of the normalized text mapped back onto the original bytes:
+	// normalization only drops the CR of a CRLF pair.
+	orig := func(pos int) int {
+		j := 0
+		for k := 0; k < pos; k++ {
+			if content[j] == '\r' && j+1 < len(content) && content[j+1] == '\n' {
+				j++
+			}
+			j++
+		}
+		return j
+	}
+	from, to := orig(start), orig(start+len(key))
+	style := content[from:to]
+	if !strings.Contains(style, "\n") {
+		style = content
+	}
+	return content[:from] + matchNewlines(newString, style) + content[to:], true
 }
 
 // locateBlock finds the byte span in content that probe was meant to match.
@@ -481,13 +553,11 @@ func EditFile(workspace, path string, oldString, newString string, rawStart, raw
 		}
 	}
 
-	crlf := strings.Contains(content, "\r\n")
-	if crlf && !strings.Contains(oldString, "\r\n") {
-		contentCmp := strings.ReplaceAll(content, "\r\n", "\n")
-		if strings.Count(contentCmp, oldString) == 1 {
-			newLF := strings.ReplaceAll(strings.ReplaceAll(newString, "\r\n", "\n"), "\r", "\n")
-			newCmp := strings.Replace(contentCmp, oldString, newLF, 1)
-			return writeEdit(filepathAbs, path, content, strings.ReplaceAll(newCmp, "\n", "\r\n"), enc, changed)
+	// The model writes LF; the file may use CRLF, in some lines or in all.
+	// Match the text with breaks ignored and keep every other byte.
+	if strings.Contains(content, "\r\n") && !strings.Contains(oldString, "\r\n") {
+		if out, ok := replaceKeepingEndings(content, oldString, newString); ok {
+			return writeEdit(filepathAbs, path, content, out, enc, changed)
 		}
 	}
 
@@ -516,11 +586,20 @@ func EditFile(workspace, path string, oldString, newString string, rawStart, raw
 			count, short, path)
 	}
 
-	newContent := strings.Replace(content, oldString, matchNewlines(newString, content), 1)
+	newContent := strings.Replace(content, oldString, matchNewlines(newString, breakStyle(content, oldString)), 1)
 	if newContent == content {
 		return "No changes made: old_string and new_string are identical. To fix a typo, new_string must differ from old_string."
 	}
 	return writeEdit(filepathAbs, path, content, newContent, enc, changed)
+}
+
+// breakStyle picks the text whose line breaks the replacement follows: the
+// replaced text when it spans lines, otherwise the file.
+func breakStyle(content, oldString string) string {
+	if strings.Contains(oldString, "\n") {
+		return oldString
+	}
+	return content
 }
 
 // note is wired by the registry to the agent's reporter; edit_file uses it for
