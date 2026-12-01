@@ -15,9 +15,36 @@ import (
 )
 
 var (
-	reDeclRe = regexp.MustCompile(`^(?:class|def|async\s+def)\s+\w`)
-	reDeclP  = regexp.MustCompile(`^\s*((?:async\s+def|def|class)\s+\w+)`)
+	reDeclRe       = regexp.MustCompile(`^(?:class|def|async\s+def)\s+\w`)
+	reDeclP        = regexp.MustCompile(`^\s*((?:async\s+def|def|class)\s+\w+)`)
+	reNumberedLine = regexp.MustCompile(`^\d+:(?: |$)`)
 )
+
+// splitLineNumbers drops the "N: " prefixes read_file prints. numbered is
+// true when every non-empty line of the text carries one: a small model
+// copies the numbered listing into old_string and new_string verbatim.
+func splitLineNumbers(old, new string) (oldText, newText string, oldNumbered, newNumbered bool) {
+	strip := func(s string) (string, bool) {
+		lines := strings.Split(s, "\n")
+		out := make([]string, len(lines))
+		numbered := false
+		for i, ln := range lines {
+			t := strings.TrimSpace(ln)
+			if t == "" {
+				continue
+			}
+			if !reNumberedLine.MatchString(t) {
+				return "", false
+			}
+			numbered = true
+			out[i] = reNumberedLine.ReplaceAllString(t, "")
+		}
+		return strings.Join(out, "\n"), numbered
+	}
+	oldText, oldNumbered = strip(old)
+	newText, newNumbered = strip(new)
+	return
+}
 
 // readText reads a text file in its own encoding so that an edit can write
 // it back the same way.
@@ -399,6 +426,28 @@ func EditFile(workspace, path string, oldString, newString string, rawStart, raw
 	}
 
 	changed := fmt.Sprintf("%d lines changed", strings.Count(oldString, "\n")+1)
+
+	// read_file prints "N: text". When the numbers come from that listing and
+	// not from the file, edit by the text under them instead of failing.
+	if oldText, newText, oldNumbered, newNumbered := splitLineNumbers(oldString, newString); oldNumbered {
+		cmp := strings.ReplaceAll(content, "\r\n", "\n")
+		plain := func(s string) string {
+			return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+		}
+		original := strings.Contains(cmp, plain(oldString)) // the file really holds "N: text"
+		ignored := false
+		switch {
+		case newNumbered && !original:
+			oldString, newString = oldText, newText
+			ignored = true
+		case !newNumbered && !original && strings.Count(cmp, plain(oldText)) == 1:
+			oldString = oldText
+			ignored = true
+		}
+		if ignored {
+			changed += " [line numbers copied from read_file ignored]"
+		}
+	}
 
 	crlf := strings.Contains(content, "\r\n")
 	if crlf && !strings.Contains(oldString, "\r\n") {
